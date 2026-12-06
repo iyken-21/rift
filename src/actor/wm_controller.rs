@@ -376,7 +376,7 @@ impl WmController {
             DiscoverRunningApps => {
                 for app in NSWorkspace::sharedWorkspace().runningApplications().into_iter() {
                     let info = AppInfo::from(&*app);
-                    self.consider_app(app, info, AppDiscoverySource::Process, true);
+                    self.consider_app(app.pid(), app, info, AppDiscoverySource::Process, true);
                 }
             }
             AppLaunch(pid, info, source) => {
@@ -401,7 +401,7 @@ impl WmController {
                 }) = self.take_pending(pid, observation)
                 {
                     drop((_ready, _exit));
-                    self.consider_app(app, info, source, false);
+                    self.consider_app(pid, app, info, source, false);
                 }
             }
             PendingAppExited(pid, observation) => {
@@ -560,17 +560,20 @@ impl WmController {
             debug!(?pid, "Failed to resolve NSRunningApplication for new app");
             return;
         };
-        self.consider_app(running_app, info, source, false);
+        self.consider_app(pid, running_app, info, source, false);
     }
 
+    /// `pid` comes from the discovery event: LaunchServices can report -1 for a
+    /// running app (seen with Discord installed outside /Applications), so the
+    /// `NSRunningApplication` is not a reliable source for it.
     fn consider_app(
         &mut self,
+        pid: pid_t,
         running_app: Retained<NSRunningApplication>,
         info: AppInfo,
         mut source: AppDiscoverySource,
         startup: bool,
     ) {
-        let pid = running_app.pid();
         // Leave Rift's own UI to AppKit; managing it through AX causes focus feedback loops.
         if pid <= 0 || pid == std::process::id() as pid_t || running_app.isTerminated() {
             return;
@@ -594,13 +597,13 @@ impl WmController {
         }
         if !should_spawn_app(policy, source) {
             if policy == NSApplicationActivationPolicy::Accessory || prohibited {
-                self.defer_app(running_app, info, source, LaunchProperty::ActivationPolicy);
+                self.defer_app(pid, running_app, info, source, LaunchProperty::ActivationPolicy);
             }
             return;
         }
 
         if !running_app.isFinishedLaunching() {
-            self.defer_app(running_app, info, source, LaunchProperty::FinishedLaunching);
+            self.defer_app(pid, running_app, info, source, LaunchProperty::FinishedLaunching);
             return;
         }
 
@@ -620,12 +623,12 @@ impl WmController {
 
     fn defer_app(
         &mut self,
+        pid: pid_t,
         app: Retained<NSRunningApplication>,
         info: AppInfo,
         source: AppDiscoverySource,
         property: LaunchProperty,
     ) {
-        let pid = app.pid();
         if let Some(pending) = self.pending.get_mut(&pid)
             && pending.property == property
             && pending.app.isEqual(Some(&app))
