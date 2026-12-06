@@ -697,6 +697,7 @@ fn edit_workspace_rule<T>(
             let mut rule = WorkspaceLayoutRule {
                 workspace: WorkspaceSelector::Name(name),
                 layout: None,
+                master_stack: None,
                 display: None,
             };
             *property(&mut rule) = Some(value);
@@ -706,7 +707,12 @@ fn edit_workspace_rule<T>(
         for rule in rules.iter_mut().filter(|r| matches(r)) {
             *property(rule) = None;
         }
-        rules.retain(|rule| !matches(rule) || rule.layout.is_some() || rule.display.is_some());
+        rules.retain(|rule| {
+            !matches(rule)
+                || rule.layout.is_some()
+                || rule.display.is_some()
+                || rule.master_stack.is_some()
+        });
     }
 }
 

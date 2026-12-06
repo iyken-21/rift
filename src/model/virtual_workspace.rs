@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use objc2_core_foundation::CGSize;
 use serde::{Deserialize, Serialize};
 use slotmap::{Key, SlotMap, new_key_type};
@@ -950,7 +952,9 @@ impl WorkspaceStore {
         let size = self
             .workspaces_on(space)
             .find_map(|id| self.workspaces[id].layout_state.active_size());
-        let mut workspace = VirtualWorkspace::new(name, space, mode, &self.layout_settings);
+        let index = self.scope_ids(space).count();
+        let settings = self.layout_settings_for_workspace(index, &name, &self.layout_settings);
+        let mut workspace = VirtualWorkspace::new(name, space, mode, &settings);
         workspace.preferred_display = self
             .workspaces
             .values()
@@ -1086,6 +1090,45 @@ impl WorkspaceStore {
         self.matching_rules(index, name)
             .find_map(|rule| rule.layout)
             .unwrap_or(self.layout_settings.mode)
+    }
+
+    /// `settings` with the workspace rules' `master_stack` overrides applied.
+    /// Each field resolves independently, with the last matching rule winning.
+    pub(crate) fn layout_settings_for_workspace<'a>(
+        &self,
+        index: usize,
+        name: &str,
+        settings: &'a LayoutSettings,
+    ) -> Cow<'a, LayoutSettings> {
+        let overrides: Vec<_> = self
+            .matching_rules(index, name)
+            .filter_map(|rule| rule.master_stack.as_ref())
+            .collect();
+        if overrides.is_empty() {
+            return Cow::Borrowed(settings);
+        }
+        let master_stack =
+            overrides.iter().rev().fold(settings.master_stack.clone(), |resolved, o| {
+                o.apply_to(&resolved)
+            });
+        Cow::Owned(LayoutSettings {
+            master_stack,
+            ..settings.clone()
+        })
+    }
+
+    pub(crate) fn layout_settings_for<'a>(
+        &self,
+        id: VirtualWorkspaceId,
+        settings: &'a LayoutSettings,
+    ) -> Cow<'a, LayoutSettings> {
+        let Some(workspace) = self.workspaces.get(id) else {
+            return Cow::Borrowed(settings);
+        };
+        match self.workspace_index(workspace.space, id) {
+            Some(index) => self.layout_settings_for_workspace(index, &workspace.name, settings),
+            None => Cow::Borrowed(settings),
+        }
     }
 
     /// Global-mode display assignments from workspace rules (last matching rule wins).
@@ -2025,6 +2068,7 @@ mod tests {
                         .map(|index| WorkspaceLayoutRule {
                             workspace: WorkspaceSelector::Index(index),
                             layout: None,
+                            master_stack: None,
                             display: Some(vec!["a".into()]),
                         })
                         .collect()
@@ -2960,5 +3004,45 @@ mod tests {
 
         assert_eq!(hidden.origin.y, primary.max().y - 1.0);
         assert_eq!(hidden.origin.x, primary.origin.x - frame.size.width + 1.0);
+    }
+
+    #[test]
+    fn master_stack_overrides_merge_per_field_with_the_last_rule_winning() {
+        use crate::common::config::{MasterStackOverride, MasterStackSide};
+
+        let rule = |workspace, master_stack| WorkspaceLayoutRule {
+            workspace,
+            layout: None,
+            master_stack: Some(master_stack),
+            display: None,
+        };
+        let settings = VirtualWorkspaceSettings {
+            workspace_names: vec!["連絡".into(), "確認".into()],
+            workspace_rules: vec![
+                rule(WorkspaceSelector::Index(0), MasterStackOverride {
+                    master_side: Some(MasterStackSide::Top),
+                    master_ratio: Some(0.25),
+                    ..Default::default()
+                }),
+                rule(WorkspaceSelector::Name("連絡".into()), MasterStackOverride {
+                    master_ratio: Some(0.4),
+                    ..Default::default()
+                }),
+            ],
+            ..Default::default()
+        };
+        let mut layout = LayoutSettings::default();
+        layout.master_stack.master_count = 2;
+        let store = WorkspaceStore::new_with_config(&settings, &layout);
+
+        let resolved = store.layout_settings_for_workspace(0, "連絡", &layout);
+        assert_eq!(resolved.master_stack.master_side, MasterStackSide::Top);
+        assert_eq!(resolved.master_stack.master_ratio, 0.4);
+        assert_eq!(resolved.master_stack.master_count, 2);
+        assert_eq!(resolved.scrolling, layout.scrolling);
+        assert!(matches!(
+            store.layout_settings_for_workspace(1, "確認", &layout),
+            Cow::Borrowed(_)
+        ));
     }
 }

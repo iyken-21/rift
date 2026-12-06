@@ -155,6 +155,7 @@ fn pinning_a_dormant_workspace_publishes_the_source_replacement() {
         .push(crate::common::config::WorkspaceLayoutRule {
             workspace: WorkspaceSelector::Name(workspaces[moved].name.clone()),
             layout: None,
+            master_stack: None,
             display: Some(vec!["test-display-0".into()]),
         });
     let (tx, mut broadcasts) = actor::channel();
@@ -11715,6 +11716,7 @@ fn shared_destroyed_desktop_evacuates_even_when_its_display_stays_connected() {
     config.virtual_workspaces.workspace_rules = vec![crate::common::config::WorkspaceLayoutRule {
         workspace: WorkspaceSelector::Index(2),
         layout: None,
+        master_stack: None,
         display: Some(vec!["test-display-1".into()]),
     }];
     reactor.handle_event(Event::ConfigUpdated(Box::new(config)));
@@ -11934,6 +11936,7 @@ fn shared_fullscreen_exit_needs_native_evidence_and_follows_its_workspace() {
     config.virtual_workspaces.workspace_rules = vec![crate::common::config::WorkspaceLayoutRule {
         workspace: WorkspaceSelector::Index(0),
         layout: None,
+        master_stack: None,
         display: Some(vec!["test-display-0".into()]),
     }];
     reactor.handle_event(Event::ConfigUpdated(Box::new(config)));
@@ -12662,6 +12665,7 @@ fn shared_move_workspace_to_display_moves_a_rule_bound_workspace_and_suspends_th
     settings.workspace_rules = vec![crate::common::config::WorkspaceLayoutRule {
         workspace: WorkspaceSelector::Index(0),
         layout: None,
+        master_stack: None,
         display: Some(vec!["test-display-0".into(), "right".into()]),
     }];
     let (_apps, mut reactor, a, b) = two_displays(settings);
@@ -12733,6 +12737,7 @@ fn shared_explicit_move_overrides_an_unavailable_pin_across_reload_and_return() 
     settings.workspace_rules = vec![crate::common::config::WorkspaceLayoutRule {
         workspace: WorkspaceSelector::Index(0),
         layout: None,
+        master_stack: None,
         display: Some(vec!["offline-pin".into()]),
     }];
     let (_, mut reactor, a, b) = two_displays(settings);
@@ -12766,6 +12771,7 @@ fn shared_explicit_move_overrides_an_unavailable_pin_across_reload_and_return() 
     let layout = crate::common::config::WorkspaceLayoutRule {
         workspace: WorkspaceSelector::Name(workspace.name.clone()),
         layout: Some(LayoutMode::Stack),
+        master_stack: None,
         display: None,
     };
     // Layout-only rules and reordering leave the effective pin unchanged.
@@ -12825,6 +12831,7 @@ fn connecting_displays_balances_the_existing_global_catalog() {
                 .map(|(index, display)| crate::common::config::WorkspaceLayoutRule {
                     workspace: WorkspaceSelector::Index(index),
                     layout: None,
+                    master_stack: None,
                     display: Some(vec![format!("test-display-{display}")]),
                 })
                 .collect();
@@ -12920,6 +12927,7 @@ fn display_rules_balance_an_existing_eight_to_two_split() {
     let pinned = |workspace, display: &str| WorkspaceLayoutRule {
         workspace,
         layout: None,
+        master_stack: None,
         display: Some(vec![display.into()]),
     };
     let mut initial = shared_settings();
@@ -12971,6 +12979,7 @@ fn connecting_display_applies_named_pin_after_disambiguating_native_workspaces()
     settings.workspace_rules = vec![crate::common::config::WorkspaceLayoutRule {
         workspace: WorkspaceSelector::Name("Code".into()),
         layout: None,
+        master_stack: None,
         display: Some(vec!["test-display-1".into()]),
     }];
     let mut reactor = test_reactor_with_workspace_settings(&settings);
@@ -13030,6 +13039,7 @@ fn named_pin_reload_moves_immediately_without_creating_workspaces() {
         settings.workspace_rules = vec![crate::common::config::WorkspaceLayoutRule {
             workspace: WorkspaceSelector::Name("d".into()),
             layout: Some(LayoutMode::Bsp),
+            master_stack: None,
             display: Some(vec!["test-display-1".into()]),
         }];
         let (mut apps, mut reactor, a, b) = two_displays(settings);
@@ -14783,4 +14793,70 @@ fn master_stack_master_area_survives_its_window_going_away() {
             "{away:?}: the returning window gets its master slot back"
         );
     }
+}
+
+#[test]
+fn workspace_rule_master_stack_override_applies_and_follows_config_reload() {
+    use crate::common::config::{MasterStackOverride, MasterStackSide, WorkspaceLayoutRule};
+
+    let (mut apps, mut reactor) = test_context();
+    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
+    let space = SpaceId::new(1);
+    reactor.handle_event(space_state_event(vec![screen], vec![Some(space)]));
+    apps.make_app_and_settle(&mut reactor, 1, make_windows(2));
+    let master_share = |reactor: &mut Reactor, side: MasterStackSide| {
+        let layout = test_layout(reactor, space, screen);
+        assert_eq!(layout.len(), 2);
+        let (start, extent): (fn(&CGRect) -> f64, fn(&CGRect) -> f64) = match side {
+            MasterStackSide::Top => (|f| f.origin.y, |f| f.size.height),
+            _ => (|f| f.origin.x, |f| f.size.width),
+        };
+        let master = layout.iter().map(|(_, f)| f).min_by(|a, b| start(a).total_cmp(&start(b)));
+        extent(master.unwrap()) / 1000.
+    };
+    let reload = |reactor: &mut Reactor, master_stack: Option<MasterStackOverride>| {
+        let mut config = reactor.config.clone();
+        config.virtual_workspaces.workspace_rules = vec![WorkspaceLayoutRule {
+            workspace: WorkspaceSelector::Index(0),
+            layout: Some(LayoutMode::MasterStack),
+            master_stack,
+            display: None,
+        }];
+        reactor.handle_event(Event::ConfigUpdated(Box::new(config)));
+    };
+
+    reload(&mut reactor, None);
+    let global = master_share(&mut reactor, MasterStackSide::Left);
+    assert!((global - 0.6).abs() < 0.05, "global ratio applies, got {global}");
+
+    reload(
+        &mut reactor,
+        Some(MasterStackOverride {
+            master_side: Some(MasterStackSide::Top),
+            master_ratio: Some(0.25),
+            ..Default::default()
+        }),
+    );
+    let top = master_share(&mut reactor, MasterStackSide::Top);
+    assert!(
+        (top - 0.25).abs() < 0.05,
+        "override applies on reload, got {top}"
+    );
+
+    // An omitted field inherits the global value again.
+    reload(
+        &mut reactor,
+        Some(MasterStackOverride {
+            master_count: Some(1),
+            ..Default::default()
+        }),
+    );
+    let inherited = master_share(&mut reactor, MasterStackSide::Left);
+    assert!(
+        (inherited - 0.6).abs() < 0.05,
+        "omitted fields inherit, got {inherited}"
+    );
+
+    reload(&mut reactor, None);
+    assert!((master_share(&mut reactor, MasterStackSide::Left) - 0.6).abs() < 0.05);
 }

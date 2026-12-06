@@ -192,9 +192,10 @@ impl LayoutEngine {
             self.native_layouts.remove(&target);
             let display = self.space_display_map.get(&self.workspaces[target].space);
             let display = display.and_then(Option::as_deref);
+            let settings = self.workspaces.layout_settings_for(target, layout_settings);
             let workspace = &mut self.workspaces[target];
             workspace.restore_contents(saved);
-            workspace.apply_layout_settings(layout_settings, display);
+            workspace.apply_layout_settings(&settings, display);
         }
         if request.scope != RestoreScope::Workspace {
             for (space, active) in actives {

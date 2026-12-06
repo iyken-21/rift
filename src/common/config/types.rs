@@ -140,6 +140,44 @@ pub struct WorkspaceLayoutRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde_as(as = "Option<serde_with::OneOrMany<_>>")]
     pub display: Option<Vec<String>>,
+    /// Per-workspace overrides of `[settings.layout.master_stack]`. Omitted
+    /// fields inherit the global value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_stack: Option<MasterStackOverride>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct MasterStackOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_ratio: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_side: Option<MasterStackSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_window_placement: Option<MasterStackNewWindowPlacement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_arrangement: Option<crate::layout_engine::Orientation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_arrangement: Option<crate::layout_engine::Orientation>,
+}
+
+impl MasterStackOverride {
+    /// Replace each field of `settings` this override sets.
+    pub fn apply_to(&self, settings: &MasterStackSettings) -> MasterStackSettings {
+        MasterStackSettings {
+            base: settings.base.clone(),
+            master_ratio: self.master_ratio.unwrap_or(settings.master_ratio),
+            master_count: self.master_count.unwrap_or(settings.master_count),
+            master_side: self.master_side.unwrap_or(settings.master_side),
+            new_window_placement: self
+                .new_window_placement
+                .unwrap_or(settings.new_window_placement),
+            master_arrangement: self.master_arrangement.or(settings.master_arrangement),
+            stack_arrangement: self.stack_arrangement.or(settings.stack_arrangement),
+        }
+    }
 }
 
 // Allow specifying a workspace by numeric index or by name in the config.
@@ -422,8 +460,24 @@ impl VirtualWorkspaceSettings {
         }
 
         for (index, rule) in self.workspace_rules.iter().enumerate() {
-            if rule.layout.is_none() && rule.display.is_none() {
-                issues.push(format!("Workspace rule {index} has no layout or display"));
+            if rule.layout.is_none() && rule.display.is_none() && rule.master_stack.is_none() {
+                issues.push(format!(
+                    "Workspace rule {index} has no layout, display, or master_stack"
+                ));
+            }
+            if let Some(overrides) = &rule.master_stack {
+                if let Some(ratio) = overrides.master_ratio
+                    && !(0.05..=0.95).contains(&ratio)
+                {
+                    issues.push(format!(
+                        "Workspace rule {index} master_stack.master_ratio must be between 0.05 and 0.95, got {ratio}"
+                    ));
+                }
+                if overrides.master_count == Some(0) {
+                    issues.push(format!(
+                        "Workspace rule {index} master_stack.master_count must be at least 1"
+                    ));
+                }
             }
             if let Some(preferences) = &rule.display
                 && (preferences.is_empty()

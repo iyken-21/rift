@@ -642,10 +642,11 @@ impl LayoutEngine {
             }
         }
 
+        let settings = self.workspaces.layout_settings_for(workspace_id, &self.layout_settings);
         let Some(workspace) = self.workspaces.workspaces.get_mut(workspace_id) else {
             return false;
         };
-        let new_layout = workspace.replace_layout_mode(mode, &self.layout_settings);
+        let new_layout = workspace.replace_layout_mode(mode, &settings);
 
         for wid in window_order {
             workspace.layout_system.update(WindowChange::Add(new_layout, wid, None));
@@ -775,10 +776,30 @@ impl LayoutEngine {
         self.native_layouts.clear();
         self.layout_settings = settings.clone();
 
-        for (_, ws) in self.workspaces.workspaces.iter_mut() {
-            let display = self.space_display_map.get(&ws.space).and_then(Option::as_deref);
-            ws.apply_layout_settings(settings, display);
+        let ids: Vec<_> = self.workspaces.workspaces.keys().collect();
+        for id in ids {
+            self.configure_workspace_layout(id);
         }
+    }
+
+    /// Apply the current layout settings, with this workspace's rule overrides.
+    fn configure_workspace_layout(&mut self, id: VirtualWorkspaceId) {
+        let settings = self.workspaces.layout_settings_for(id, &self.layout_settings);
+        let display = self.space_display_map.get(&self.workspaces[id].space);
+        self.workspaces[id].apply_layout_settings(&settings, display.and_then(Option::as_deref));
+    }
+
+    fn workspace_master_stack_settings(
+        &self,
+    ) -> HashMap<VirtualWorkspaceId, crate::common::config::MasterStackSettings> {
+        self.workspaces
+            .workspaces
+            .keys()
+            .map(|id| {
+                let settings = self.workspaces.layout_settings_for(id, &self.layout_settings);
+                (id, settings.master_stack.clone())
+            })
+            .collect()
     }
 
     pub(crate) fn update_virtual_workspace_settings(
@@ -787,6 +808,7 @@ impl LayoutEngine {
         settings: &crate::common::config::VirtualWorkspaceSettings,
         plan: crate::model::virtual_workspace::WorkspaceSettingsPlan,
     ) {
+        let master_stack_before = self.workspace_master_stack_settings();
         let mode_changed = self.workspaces.settings.mode != settings.mode;
         let previous_modes: HashMap<_, _> = self
             .workspaces
@@ -802,6 +824,18 @@ impl LayoutEngine {
             .collect();
         self.app_rules = AppRuleEngine::new(&settings.app_rules);
         self.workspaces.apply_settings(settings, &self.layout_settings, plan);
+
+        // Reconfigure only workspaces whose master_stack overrides changed, so
+        // unrelated reloads keep runtime ratio and count adjustments.
+        for (id, before) in master_stack_before {
+            if self.workspaces.workspaces.contains_key(id)
+                && self.workspaces.layout_settings_for(id, &self.layout_settings).master_stack
+                    != before
+            {
+                self.native_layouts.remove(&id);
+                self.configure_workspace_layout(id);
+            }
+        }
 
         // Changing namespace policy must preserve every existing layout tree.
         let ids: Vec<_> = self.workspaces.catalog().collect();

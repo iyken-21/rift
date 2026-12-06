@@ -711,6 +711,7 @@ fn typed_collections_keep_source_aliases_and_inline_commands() {
             source.virtual_workspaces.workspace_rules.push(WorkspaceLayoutRule {
                 workspace: WorkspaceSelector::Index(1),
                 layout: Some(LayoutMode::Scrolling),
+                master_stack: None,
                 display: None,
             });
             source.keys.insert("comb1 + Q".into(), source.keys["Alt + H"].clone());
@@ -791,6 +792,73 @@ fn serde_without_binding_mode_specs_reconstructs_from_keys() {
 }
 
 #[test]
+fn workspace_rule_master_stack_overrides_parse_inherit_and_validate() {
+    let settings: VirtualWorkspaceSettings = toml::from_str(
+        r#"
+        workspace_rules = [
+          { workspace = "連絡", display = ["9C3F4F61-913B-4E1C-B3DF-E868C0F26CE6"], layout = "master_stack",
+            master_stack = { master_side = "top", master_count = 2, master_ratio = 0.25, master_arrangement = "horizontal", stack_arrangement = "vertical" } },
+          { workspace = "確認", layout = "master_stack", master_stack = { master_side = "left", master_ratio = 0.6, new_window_placement = "focused" } },
+          { workspace = 2, layout = "master_stack" },
+        ]
+        "#,
+    )
+    .unwrap();
+    assert!(settings.validate().is_empty(), "{:?}", settings.validate());
+    let rules = &settings.workspace_rules;
+    assert_eq!(
+        rules[0].master_stack,
+        Some(MasterStackOverride {
+            master_ratio: Some(0.25),
+            master_count: Some(2),
+            master_side: Some(MasterStackSide::Top),
+            new_window_placement: None,
+            master_arrangement: Some(crate::layout_engine::Orientation::Horizontal),
+            stack_arrangement: Some(crate::layout_engine::Orientation::Vertical),
+        })
+    );
+    assert_eq!(rules[2].master_stack, None);
+
+    let global = MasterStackSettings {
+        master_count: 3,
+        master_arrangement: Some(crate::layout_engine::Orientation::Horizontal),
+        ..Default::default()
+    };
+    let resolved = rules[1].master_stack.as_ref().unwrap().apply_to(&global);
+    assert_eq!(resolved, MasterStackSettings {
+        master_side: MasterStackSide::Left,
+        master_ratio: 0.6,
+        new_window_placement: MasterStackNewWindowPlacement::Focused,
+        ..global.clone()
+    });
+    assert_eq!(MasterStackOverride::default().apply_to(&global), global);
+
+    // Omitted master_stack keeps the rule's serialized form unchanged.
+    let saved = toml::to_string(&settings).unwrap();
+    let reloaded: VirtualWorkspaceSettings = toml::from_str(&saved).unwrap();
+    assert_eq!(reloaded.workspace_rules, settings.workspace_rules);
+
+    assert!(
+        toml::from_str::<VirtualWorkspaceSettings>(
+            "workspace_rules = [{ workspace = 0, master_stack = { master_size = 0.5 } }]"
+        )
+        .is_err()
+    );
+    let only_master_stack: VirtualWorkspaceSettings = toml::from_str(
+        "workspace_rules = [{ workspace = 0, master_stack = { master_count = 2 } }]",
+    )
+    .unwrap();
+    assert!(only_master_stack.validate().is_empty());
+    let invalid: VirtualWorkspaceSettings = toml::from_str(
+        "workspace_rules = [{ workspace = 0, master_stack = { master_ratio = 1.5, master_count = 0 } }]",
+    )
+    .unwrap();
+    let issues = invalid.validate();
+    assert!(issues.iter().any(|issue| issue.contains("master_stack.master_ratio")));
+    assert!(issues.iter().any(|issue| issue.contains("master_stack.master_count")));
+}
+
+#[test]
 fn workspace_resize_cleans_removed_assignments_and_preserves_valid_rules() {
     let mut settings = VirtualWorkspaceSettings::default();
     settings.workspace_names = vec!["one".into(), "two".into(), "three".into()];
@@ -799,11 +867,13 @@ fn workspace_resize_cleans_removed_assignments_and_preserves_valid_rules() {
         WorkspaceLayoutRule {
             workspace: WorkspaceSelector::Name("three".into()),
             layout: Some(LayoutMode::Stack),
+            master_stack: None,
             display: None,
         },
         WorkspaceLayoutRule {
             workspace: WorkspaceSelector::Index(0),
             layout: Some(LayoutMode::Bsp),
+            master_stack: None,
             display: None,
         },
     ];

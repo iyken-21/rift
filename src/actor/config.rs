@@ -471,6 +471,7 @@ mod tests {
                 s.virtual_workspaces.workspace_rules.push(WorkspaceLayoutRule {
                     workspace: WorkspaceSelector::Index(1),
                     layout: Some(LayoutMode::Scrolling),
+                    master_stack: None,
                     display: None,
                 });
                 s.virtual_workspaces.app_rules.push(AppWorkspaceRule {

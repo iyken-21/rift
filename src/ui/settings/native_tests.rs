@@ -2417,6 +2417,7 @@ pub fn render(
             crate::common::config::WorkspaceLayoutRule {
                 workspace: crate::common::config::WorkspaceSelector::Index(1),
                 layout: None,
+                master_stack: None,
                 display: Some(vec![
                     "builtin".into(),
                     "right".into(),
